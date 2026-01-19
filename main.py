@@ -17,7 +17,7 @@ import graphviz
 CLASSES = 4
 
 COLORS = [
-    'red', 'blue', 'green',
+    'black','red', 'blue', 'green',
     'orange'
 ]
 
@@ -27,38 +27,40 @@ OUTPUT_SIZE = (900, 1440)
 
 
 def load_img(img, mask):
-    """загрузка изображений и масок и приведение их к нужному формату"""
+    """
+    Простая загрузка с правильными размерами
+    """
     # Загрузка изображения
     img = tf.io.read_file(img)
-    img = tf.io.decode_jpeg(img, channels=3)  # Явно указываем 3 канала
-    img = tf.image.resize(img, SAMPLE_SIZE)  # Сразу ресайзим к SAMPLE_SIZE
-    img = tf.cast(img, tf.float32) / 255.0  # Нормализация
+    img = tf.io.decode_jpeg(img, channels=3)
+    img = tf.image.resize(img, SAMPLE_SIZE)
+    img = tf.cast(img, tf.float32) / 255.0
 
     # Загрузка маски
     mask = tf.io.read_file(mask)
-    mask = tf.io.decode_png(mask, channels=1)  # Явно указываем 1 канал
+    mask = tf.io.decode_png(mask, channels=1)
 
-    # Если маска в формате RGB, конвертируем
-    if mask.shape[-1] == 3:
-        mask = tf.image.rgb_to_grayscale(mask)
-
-    # Ресайз маски
     mask = tf.image.resize(mask, SAMPLE_SIZE)
-
-    # Преобразуем в one-hot encoding
-    # Сначала нормализуем к диапазону 0-3 (для 4 классов)
     mask = tf.cast(mask, tf.float32)
-    mask = mask / 255.0 * (CLASSES - 1)  # Масштабируем к диапазону 0-3
-    mask = tf.round(mask)
-    mask = tf.cast(mask, tf.int32)
 
-    # Создаем one-hot encoding
-    mask_one_hot = tf.one_hot(mask[..., 0], depth=CLASSES)
+    # Создаем простую one-hot маску
+    # Все что > 0.5 - класс 1, все что <= 0.5 - класс 0
+    # Классы 2 и 3 всегда 0
 
-    # Отладка
-    print(f"load_img: Image: {img.shape}, Mask one-hot: {mask_one_hot.shape}")
+    # Создаем маску для класса 1
+    class1 = tf.where(mask > 0.5, 1.0, 0.0)
+    # Фон = не класс 1
+    background = 1.0 - class1
 
-    return img, mask_one_hot
+    # Объединяем
+    masks = tf.concat([
+        background[..., 0:1],  # Класс 0, фон
+        class1[..., 0:1],  # Класс 1, объект
+        tf.zeros_like(background[..., 0:1]),  # Класс 2
+        tf.zeros_like(background[..., 0:1])  # Класс 3
+    ], axis=-1)
+
+    return img, masks
 
 
 def augmentate_img(img, masks):
@@ -94,7 +96,8 @@ def augmentate_img(img, masks):
     img = tf.image.resize(img, SAMPLE_SIZE)
     masks = tf.image.resize(masks, SAMPLE_SIZE)
 
-    print(f"load_img: Image shape after resize: {img.shape}, Mask shape after resize: {masks.shape}")
+    # Убрать print или использовать tf.print
+    # print(f"load_img: Image shape after resize: {img.shape}, Mask shape after resize: {masks.shape}")
 
     return img, masks
 
@@ -149,11 +152,33 @@ def process_video_with_model(model, video_path, output_path, frame_skip=1):
     Args:
         model: обученная модель U-Net
         video_path: путь к входному видео
-        output_path: путь для сохранения результата
+        output_path: путь для сохранения результата (должен включать имя файла и расширение)
         frame_skip: обрабатывать каждый N-й кадр
     """
+    # Проверяем, что output_path это файл, а не папка
+    if os.path.isdir(output_path):
+        # Если указана папка, создаем имя файла автоматически
+        video_name = os.path.splitext(os.path.basename(video_path))[0]
+        output_path = os.path.join(output_path, f"segmented_{video_name}.mp4")
+        print(f"⚠️  Вы указали папку. Файл будет сохранен как: {output_path}")
+
+    # Проверяем расширение
+    if not output_path.lower().endswith(('.mp4', '.avi', '.mov', '.mkv')):
+        output_path = output_path + '.mp4'
+        print(f"⚠️  Добавлено расширение .mp4: {output_path}")
+
+    # Создаем папку если нужно
+    output_dir = os.path.dirname(output_path)
+    if output_dir and not os.path.exists(output_dir):
+        os.makedirs(output_dir, exist_ok=True)
+        print(f"📁 Создана папка: {output_dir}")
+
     # Открываем видео
     cap = cv2.VideoCapture(video_path)
+
+    if not cap.isOpened():
+        print(f"❌ Не удалось открыть видео: {video_path}")
+        return
 
     # Получаем параметры видео
     fps = int(cap.get(cv2.CAP_PROP_FPS))
@@ -161,15 +186,28 @@ def process_video_with_model(model, video_path, output_path, frame_skip=1):
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
 
-    # Создаем VideoWriter для сохранения результата
-    fourcc = cv2.VideoWriter_fourcc(*'mp4v')  # или 'XVID'
-    out = cv2.VideoWriter(output_path, fourcc, fps // frame_skip, (width, height))
+    print(f"📹 Информация о видео:")
+    print(f"   Входной файл: {video_path}")
+    print(f"   Выходной файл: {output_path}")
+    print(f"   Размер: {width}x{height}")
+    print(f"   FPS: {fps}")
+    print(f"   Всего кадров: {total_frames}")
+    print(f"   Обрабатывать каждый {frame_skip}-й кадр")
 
-    print(f"Обработка видео: {video_path}")
-    print(f"Размер: {width}x{height}, FPS: {fps}, Всего кадров: {total_frames}")
+    # Создаем VideoWriter для сохранения результата
+    fourcc = cv2.VideoWriter_fourcc(*'mp4v')  # Кодек для MP4
+    out = cv2.VideoWriter(output_path, fourcc, max(1, fps // frame_skip), (width, height))
+
+    if not out.isOpened():
+        print(f"❌ Не удалось создать VideoWriter для: {output_path}")
+        print(f"   Проверьте права доступа к папке: {output_dir}")
+        cap.release()
+        return
 
     frame_count = 0
     processed_frames = 0
+
+    print("\n⏳ Начинаю обработку...")
 
     while True:
         ret, frame = cap.read()
@@ -202,7 +240,8 @@ def process_video_with_model(model, video_path, output_path, frame_skip=1):
         # Прогресс
         processed_frames += 1
         if processed_frames % 10 == 0:
-            print(f"Обработано кадров: {processed_frames}/{total_frames // frame_skip}")
+            progress = (processed_frames / (total_frames // frame_skip)) * 100
+            print(f"   Обработано: {processed_frames}/{total_frames // frame_skip} ({progress:.1f}%)")
 
         frame_count += 1
 
@@ -211,8 +250,20 @@ def process_video_with_model(model, video_path, output_path, frame_skip=1):
     out.release()
     cv2.destroyAllWindows()
 
-    print(f"Видео сохранено: {output_path}")
-    print(f"Всего обработано кадров: {processed_frames}")
+    # Проверяем сохраненный файл
+    if os.path.exists(output_path):
+        file_size = os.path.getsize(output_path) / (1024 * 1024)  # в MB
+        print(f"\n✅ Видео успешно сохранено!")
+        print(f"   Путь: {output_path}")
+        print(f"   Размер: {file_size:.2f} MB")
+        print(f"   Обработано кадров: {processed_frames}")
+    else:
+        print(f"\n❌ Ошибка: файл не был сохранен!")
+        print(f"   Ожидаемый путь: {output_path}")
+        print("   Возможные причины:")
+        print("   1. Нет прав на запись в папку")
+        print("   2. Недостаточно места на диске")
+        print("   3. Проблема с кодеком")
 
 
 def prepare_image_for_model(image, target_size):
@@ -272,7 +323,8 @@ def visualize_prediction(original_image, prediction_mask, alpha=0.5):
                 'orange': (0, 165, 255),
                 'yellow': (0, 255, 255),
                 'purple': (255, 0, 255),
-                'white': (255, 255, 255)
+                'white': (255, 255, 255),
+                'black': (0, 0, 0),
             }
 
             color = color_map.get(color_name, (255, 255, 255))
@@ -445,10 +497,40 @@ def real_time_segmentation(model, camera_id=0):
     cap.release()
     cv2.destroyAllWindows()
 
+def dice_mc_metric(y_true, y_pred):
+    """Упрощенная метрика Dice для нескольких классов"""
+    # Сглаживание для стабильности вычислений
+    smooth = 1e-6
+
+    # Flatten для каждого класса
+    y_true_f = tf.reshape(y_true, [-1, CLASSES])
+    y_pred_f = tf.reshape(y_pred, [-1, CLASSES])
+
+    # Вычисляем intersection и union для каждого класса
+    intersection = tf.reduce_sum(y_true_f * y_pred_f, axis=0)
+    union = tf.reduce_sum(y_true_f, axis=0) + tf.reduce_sum(y_pred_f, axis=0)
+
+    # Dice coefficient для каждого класса
+    dice_per_class = (2. * intersection + smooth) / (union + smooth)
+
+    # Среднее по всем классам (можно использовать weighted average если нужно)
+    avg_dice = tf.reduce_mean(dice_per_class)
+
+    return avg_dice
+
+def dice_mc_loss(y_true, y_pred):
+    return 1.0 - dice_mc_metric(y_true, y_pred)
+
+def dice_bce_mc_loss(y_true, y_pred):
+    dice_loss_value = dice_mc_loss(y_true, y_pred)
+    bce_loss_value = tf.keras.losses.binary_crossentropy(y_true, y_pred)
+    bce_loss_value = tf.reduce_mean(bce_loss_value)  # Усредняем по всем элементам
+
+    return 0.3 * dice_loss_value + bce_loss_value
 
 def main():
-    images = glob.glob("C:/Users/sk/Desktop/exkovator/dataset_2025-10-09_23-21-55/*.png")
-    masks = glob.glob("C:/Users/sk/Desktop/exkovator/masks_machine/*.png")
+    images = glob.glob("C:/Users/Admin/Desktop/computer_vision/train/*.jpg")
+    masks = glob.glob("C:/Users/Admin/Desktop/computer_vision/masks/*.png")
 
     dataset_img = tf.data.Dataset.from_tensor_slices(images)
     dataset_mask = tf.data.Dataset.from_tensor_slices(masks)
@@ -518,43 +600,22 @@ def main():
 
     """Определим функцию потерь"""
 
-    def dice_mc_metric(a, b):
-        a = tf.unstack(a, axis=3)
-        b = tf.unstack(b, axis=3)
-
-        dice_summ = 0
-
-        for i, (aa, bb) in enumerate(zip(a, b)):
-            numenator = 2 * tf.math.reduce_sum(aa * bb) + 1
-            denomerator = tf.math.reduce_sum(aa + bb) + 1
-            dice_summ += numenator / denomerator
-
-        avg_dice = dice_summ / CLASSES
-
-        return avg_dice
-
-    def dice_mc_loss(a, b):
-        return 1 - dice_mc_metric(a, b)
-
-    def dice_bce_mc_loss(a, b):
-        return 0.3 * dice_mc_loss(a, b) + tf.keras.losses.binary_crossentropy(a, b)
-
     """Компилируем модель"""
 
-    #unet_like.compile(optimizer='adam', loss=[dice_bce_mc_loss], metrics=[dice_mc_metric])
+    unet_like.compile(optimizer='adam', loss=[dice_bce_mc_loss], metrics=[dice_mc_metric])
 
     """"Обучаем нейросеть"""
 
-    #history_dice = unet_like.fit(train_dataset, validation_data=test_dataset, epochs=5, initial_epoch=0)
+    history_dice = unet_like.fit(train_dataset, validation_data=test_dataset, epochs=5, initial_epoch=0)
 
     # Создаем папку для сохранения
-    save_dir = 'C:/Users/sk/Documents/CVtr/saved_models'
+    save_dir = 'C:/Users/Admin/Documents/CVtr/saved_models'
     os.makedirs(save_dir, exist_ok=True)
 
     # 1. Сохраняем в формате Keras (.keras)
-    #keras_path = os.path.join(save_dir, 'unet_model.keras')
-    #unet_like.save(keras_path)
-    #print(f"Модель сохранена в Keras формате: {keras_path}")
+    keras_path = os.path.join(save_dir, 'unet_model.keras')
+    unet_like.save(keras_path)
+    print(f"Модель сохранена в Keras формате: {keras_path}")
 
     # 2. Сохраняем веса отдельно (.h5)
     #weights_path = os.path.join(save_dir, 'unet_weights.h5')
@@ -568,11 +629,16 @@ def main():
     #print(f"Архитектура модели сохранена: {json_path}")
 
     # 4. Экспортируем в SavedModel формат (для использования с TFLite/TFServing)
-    #export_dir = os.path.join(save_dir, 'saved_model')
-    #unet_like.export(export_dir)
-    #print(f"Модель экспортирована в SavedModel: {export_dir}")
+    export_dir = os.path.join(save_dir, 'saved_model')
+    unet_like.export(export_dir)
+    print(f"Модель экспортирована в SavedModel: {export_dir}")
 
-    model_path = 'C:/Users/sk/Documents/CVtr/saved_models/unet_model.keras'
+
+
+if __name__ == "__main__":
+    #main()
+
+    model_path = 'C:/Users/Admin/Documents/CVtr/saved_models/unet_model.keras'
     try:
         trained_model = tf.keras.models.load_model(
             model_path,
@@ -627,7 +693,3 @@ def main():
     except Exception as e:
         print(f"Ошибка при загрузке модели: {e}")
         print("Проверьте путь к файлу модели")
-
-
-if __name__ == "__main__":
-    main()
