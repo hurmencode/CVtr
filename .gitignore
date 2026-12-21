@@ -1,0 +1,17 @@
+# IDE
+.idea/
+.vscode/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Данные и результаты обучения (не публикуем: лицензии датасетов)
+data/
+runs/
+*.keras
+*.h5
+*.mp4
+*.avi

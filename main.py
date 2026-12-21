@@ -10,9 +10,6 @@ import numpy as np
 from PIL import Image
 import matplotlib.pyplot as plt
 
-import pydot
-import pydotplus
-import graphviz
 
 CLASSES = 4
 
